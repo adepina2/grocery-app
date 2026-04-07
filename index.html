@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#1a2e1a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Grocery" />
+  <title>Grocery</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: #f8f6f1; -webkit-font-smoothing: antialiased; overscroll-behavior: none; }
+    * { -webkit-tap-highlight-color: transparent; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <!-- React + Babel from CDN, no build step needed -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script type="text/babel">
+const { useState, useEffect, useCallback, useRef } = React;
+
+const uid = () => Math.random().toString(36).slice(2, 9);
+const today = () => new Date().toISOString().slice(0, 10);
+const fmt = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const currency = (n) => `$${Number(n).toFixed(2)}`;
+
+const CATS = ["Produce","Dairy","Meat","Seafood","Bakery","Pantry","Frozen","Beverages","Snacks","Other"];
+const STORAGE_KEY = "grocery_app_v2";
+
+// Share encoding: base64 JSON, copy-paste between users
+function encodeShareCode(trip) {
+  try { return btoa(unescape(encodeURIComponent(JSON.stringify({ trip })))); }
+  catch { return ""; }
+}
+function decodeShareCode(code) {
+  try {
+    const parsed = JSON.parse(decodeURIComponent(escape(atob(code.trim()))));
+    return parsed?.trip || null;
+  } catch { return null; }
+}
+function tripToText(trip) {
+  const lines = [`Shopping List: ${trip.name} (${fmt(trip.date)})`];
+  if (trip.notes) lines.push(`Note: ${trip.notes}`);
+  lines.push("");
+  CATS.forEach(cat => {
+    const items = (trip.items || []).filter(i => i.category === cat);
+    if (!items.length) return;
+    lines.push(`${cat}:`);
+    items.forEach(i => {
+      let line = `  - ${i.name}${i.qty ? " (" + i.qty + ")" : ""}`;
+      if (i.note) line += ` [${i.note}]`;
+      lines.push(line);
+    });
+  });
+  return lines.join("\n");
+}
+
+// localStorage
+function migrateItems(items) {
+  return (items || []).map(i => ({ note: "", ...i }));
+}
+function loadData() {
+  try {
+    const s = localStorage.getItem(STORAGE_KEY);
+    if (s) {
+      const p = JSON.parse(s);
+      return {
+        ...p,
+        baseline: migrateItems(p.baseline),
+        recipes: (p.recipes || []).map(r => ({ ...r, items: migrateItems(r.items) })),
+        trips: (p.trips || []).map(t => ({ notes: "", ...t, items: migrateItems(t.items) })),
+      };
+    }
+  } catch {}
+  return makeSeed();
+}
+function saveData(s) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); } catch {}
+}
+
+function makeSeed() {
+  return {
+    baseline: [
+      { id: uid(), name: "Milk", category: "Dairy", qty: "1 gallon", note: "" },
+      { id: uid(), name: "Eggs", category: "Dairy", qty: "1 dozen", note: "" },
+      { id: uid(), name: "Bread", category: "Bakery", qty: "1 loaf", note: "" },
+      { id: uid(), name: "Butter", category: "Dairy", qty: "1 lb", note: "" },
+      { id: uid(), name: "Bananas", category: "Produce", qty: "1 bunch", note: "" },
+      { id: uid(), name: "Chicken breast", category: "Meat", qty: "2 lbs", note: "" },
+      { id: uid(), name: "Olive oil", category: "Pantry", qty: "1 bottle", note: "" },
+      { id: uid(), name: "Pasta", category: "Pantry", qty: "1 lb", note: "" },
+    ],
+    recipes: [
+      {
+        id: uid(), name: "Spaghetti Bolognese",
+        items: [
+          { id: uid(), name: "Ground beef", category: "Meat", qty: "1 lb", note: "" },
+          { id: uid(), name: "Pasta", category: "Pantry", qty: "1 lb", note: "" },
+          { id: uid(), name: "Tomato sauce", category: "Pantry", qty: "2 cans", note: "" },
+          { id: uid(), name: "Garlic", category: "Produce", qty: "1 head", note: "" },
+          { id: uid(), name: "Onion", category: "Produce", qty: "2", note: "" },
+          { id: uid(), name: "Parmesan", category: "Dairy", qty: "4 oz", note: "" },
+        ]
+      },
+      {
+        id: uid(), name: "Avocado Toast",
+        items: [
+          { id: uid(), name: "Bread", category: "Bakery", qty: "1 loaf", note: "" },
+          { id: uid(), name: "Avocados", category: "Produce", qty: "3", note: "Hass variety if available" },
+          { id: uid(), name: "Eggs", category: "Dairy", qty: "6", note: "" },
+          { id: uid(), name: "Lemon", category: "Produce", qty: "1", note: "" },
+          { id: uid(), name: "Red pepper flakes", category: "Pantry", qty: "1 jar", note: "" },
+        ]
+      },
+      {
+        id: uid(), name: "Chicken Stir Fry",
+        items: [
+          { id: uid(), name: "Chicken breast", category: "Meat", qty: "1.5 lbs", note: "" },
+          { id: uid(), name: "Bell peppers", category: "Produce", qty: "3", note: "Red + yellow preferred" },
+          { id: uid(), name: "Broccoli", category: "Produce", qty: "1 head", note: "" },
+          { id: uid(), name: "Soy sauce", category: "Pantry", qty: "1 bottle", note: "Low sodium if possible" },
+          { id: uid(), name: "Garlic", category: "Produce", qty: "4 cloves", note: "" },
+          { id: uid(), name: "Ginger", category: "Produce", qty: "1 knob", note: "" },
+          { id: uid(), name: "Rice", category: "Pantry", qty: "2 lbs", note: "" },
+        ]
+      }
+    ],
+    trips: [],
+  };
+}
+
+// sub-components
+function CategoryBadge({ cat }) {
+  const colors = {
+    Produce: "#2d7a4f", Dairy: "#4a7fb5", Meat: "#b55a4a", Seafood: "#3a7fa8",
+    Bakery: "#a06b2a", Pantry: "#6b5ea8", Frozen: "#4a9ab5", Beverages: "#2a8a6b",
+    Snacks: "#b5884a", Other: "#7a7a7a",
+  };
+  return (
+    <span style={{
+      fontSize: 10, fontWeight: 700, letterSpacing: "0.08em",
+      color: colors[cat] || "#7a7a7a", background: (colors[cat] || "#7a7a7a") + "18",
+      borderRadius: 4, padding: "2px 6px", whiteSpace: "nowrap",
+    }}>{(cat || "Other").toUpperCase()}</span>
+  );
+}
+
+function DupeWarning({ names }) {
+  if (!names.length) return null;
+  return (
+    <div style={{ background: "#fffbeb", border: "1px solid #f59e0b", borderRadius: 10, padding: "10px 14px", marginBottom: 12, display: "flex", gap: 8, alignItems: "flex-start" }}>
+      <span style={{ fontSize: 16 }}>⚠️</span>
+      <div>
+        <div style={{ fontWeight: 700, fontSize: 13, color: "#92400e" }}>Duplicate items detected</div>
+        <div style={{ fontSize: 12, color: "#b45309", marginTop: 2 }}>{names.join(", ")} — already in your list</div>
+      </div>
+    </div>
+  );
+}
+
+function CheckItem({ item, checked, onToggle, isDupe }) {
+  const [noteOpen, setNoteOpen] = useState(false);
+  return (
+    <div style={{ borderRadius: 10, border: "1px solid", borderColor: isDupe ? "#f59e0b" : "#e5e7eb", background: checked ? "#f9fafb" : "#fff", opacity: checked ? 0.65 : 1, transition: "all 0.15s", overflow: "hidden" }}>
+      <div onClick={() => onToggle(item.id)} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", cursor: "pointer", userSelect: "none" }}>
+        <div style={{ width: 22, height: 22, borderRadius: 6, border: "2px solid", borderColor: checked ? "#16a34a" : "#d1d5db", background: checked ? "#16a34a" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all 0.15s" }}>
+          {checked && <span style={{ color: "#fff", fontSize: 13, fontWeight: 800 }}>✓</span>}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ fontWeight: 600, fontSize: 14, color: "#1f2937", textDecoration: checked ? "line-through" : "none" }}>{item.name}</span>
+            {isDupe && <span style={{ fontSize: 10, color: "#d97706", fontWeight: 700 }}>DUPE</span>}
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 3, flexWrap: "wrap" }}>
+            {item.qty && <span style={{ fontSize: 12, color: "#6b7280" }}>{item.qty}</span>}
+            <CategoryBadge cat={item.category} />
+            {item.source && <span style={{ fontSize: 11, color: "#9ca3af" }}>· {item.source}</span>}
+          </div>
+        </div>
+        {item.note && (
+          <button onClick={e => { e.stopPropagation(); setNoteOpen(x => !x); }} style={{ background: noteOpen ? "#f0fdf4" : "#f9fafb", border: "1px solid", borderColor: noteOpen ? "#86efac" : "#e5e7eb", borderRadius: 6, padding: "3px 8px", cursor: "pointer", fontSize: 11, color: noteOpen ? "#16a34a" : "#6b7280", fontWeight: 600, flexShrink: 0 }}>📝</button>
+        )}
+      </div>
+      {item.note && noteOpen && (
+        <div style={{ margin: "0 14px 10px", padding: "8px 12px", background: "#f0fdf4", borderRadius: 8, border: "1px solid #86efac", fontSize: 13, color: "#166534", lineHeight: 1.5 }}>💬 {item.note}</div>
+      )}
+    </div>
+  );
+}
+
+function Toast({ msg, onDone }) {
+  useEffect(() => { const t = setTimeout(onDone, 2600); return () => clearTimeout(t); }, []);
+  return (
+    <div style={{ position: "fixed", bottom: 88, left: "50%", transform: "translateX(-50%)", background: "#1a2e1a", color: "#fff", padding: "10px 22px", borderRadius: 20, fontSize: 13, fontWeight: 600, zIndex: 300, boxShadow: "0 4px 20px rgba(0,0,0,0.25)", whiteSpace: "nowrap" }}>
+      {msg}
+    </div>
+  );
+}
+
+// Fallback copy using textarea trick (works in iframes)
+function copyToClipboard(text) {
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0";
+    document.body.appendChild(el);
+    el.focus();
+    el.select();
+    document.execCommand("copy");
+    document.body.removeChild(el);
+    return true;
+  } catch { return false; }
+}
+
+function GroceryApp() {
+  const [data, setData] = useState(() => loadData());
+  const [tab, setTab] = useState("trips");
+  const [activeTrip, setActiveTrip] = useState(null);
+  const [modal, setModal] = useState(null);
+  const [form, setForm] = useState({});
+  const [expandedRecipe, setExpandedRecipe] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [shareSheet, setShareSheet] = useState(null); // { trip }
+  const [importSheet, setImportSheet] = useState(null); // { trip } decoded from code
+  const [importCode, setImportCode] = useState("");
+  const [editingTripName, setEditingTripName] = useState(false);
+  const [tripNameDraft, setTripNameDraft] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(null);
+
+  const showToast = (msg) => setToast(msg);
+
+  const persist = useCallback((next) => { setData(next); saveData(next); }, []);
+
+  const findDupes = (items) => {
+    const seen = {}, dupeIds = new Set();
+    (items || []).forEach(it => {
+      const key = it.name.trim().toLowerCase();
+      if (seen[key]) { dupeIds.add(it.id); dupeIds.add(seen[key]); }
+      else seen[key] = it.id;
+    });
+    return dupeIds;
+  };
+
+  // trip helpers
+  const createTrip = (name, date, notes) => {
+    const trip = { id: uid(), name, date, notes: notes || "", items: [], checked: {}, cost: null, createdAt: Date.now() };
+    const next = { ...data, trips: [trip, ...data.trips] };
+    persist(next);
+    setActiveTrip(trip.id);
+  };
+
+  const duplicateTrip = (tripId) => {
+    const src = data.trips.find(t => t.id === tripId);
+    if (!src) return;
+    const trip = { ...src, id: uid(), date: today(), name: src.name + " (copy)", checked: {}, cost: null, createdAt: Date.now() };
+    persist({ ...data, trips: [trip, ...data.trips] });
+    setActiveTrip(trip.id);
+    showToast("Trip duplicated ✓");
+  };
+
+  const importTrip = (trip) => {
+    const imported = { ...trip, id: uid(), name: trip.name + " (imported)", checked: {}, cost: null, createdAt: Date.now() };
+    persist({ ...data, trips: [imported, ...data.trips] });
+    setImportSheet(null);
+    setModal(null);
+    setActiveTrip(imported.id);
+    showToast("Trip imported ✓");
+  };
+
+  const addBaselineToTrip = (tripId) => {
+    const trip = data.trips.find(t => t.id === tripId);
+    const items = data.baseline.map(i => ({ ...i, id: uid(), source: "Baseline" }));
+    persist({ ...data, trips: data.trips.map(t => t.id === tripId ? { ...t, items: [...t.items, ...items] } : t) });
+    showToast(`Added ${items.length} baseline items`);
+  };
+
+  const addRecipeToTrip = (tripId, recipeId) => {
+    const recipe = data.recipes.find(r => r.id === recipeId);
+    const items = recipe.items.map(i => ({ ...i, id: uid(), source: recipe.name }));
+    persist({ ...data, trips: data.trips.map(t => t.id === tripId ? { ...t, items: [...t.items, ...items] } : t) });
+    showToast(`Added ${items.length} items from ${recipe.name}`);
+  };
+
+  const toggleCheck = (tripId, itemId) => {
+    const trip = data.trips.find(t => t.id === tripId);
+    const checked = { ...trip.checked, [itemId]: !trip.checked[itemId] };
+    persist({ ...data, trips: data.trips.map(t => t.id === tripId ? { ...t, checked } : t) });
+  };
+
+  const addItemToTrip = (tripId, item) => {
+    persist({ ...data, trips: data.trips.map(t => t.id === tripId ? { ...t, items: [...t.items, { ...item, id: uid(), source: "Manual" }] } : t) });
+  };
+
+  const removeItemFromTrip = (tripId, itemId) => {
+    persist({ ...data, trips: data.trips.map(t => t.id === tripId ? { ...t, items: t.items.filter(i => i.id !== itemId) } : t) });
+  };
+
+  const setTripField = (tripId, field, value) => {
+    persist({ ...data, trips: data.trips.map(t => t.id === tripId ? { ...t, [field]: value } : t) });
+  };
+
+  const deleteTrip = (tripId) => {
+    persist({ ...data, trips: data.trips.filter(t => t.id !== tripId) });
+    if (activeTrip === tripId) setActiveTrip(null);
+    setConfirmDelete(null);
+  };
+
+  // baseline
+  const addBaselineItem = (item) => persist({ ...data, baseline: [...data.baseline, { ...item, id: uid() }] });
+  const removeBaselineItem = (id) => persist({ ...data, baseline: data.baseline.filter(i => i.id !== id) });
+
+  // recipes
+  const createRecipe = (name) => persist({ ...data, recipes: [...data.recipes, { id: uid(), name, items: [] }] });
+  const deleteRecipe = (id) => persist({ ...data, recipes: data.recipes.filter(r => r.id !== id) });
+  const addItemToRecipe = (recipeId, item) => persist({ ...data, recipes: data.recipes.map(r => r.id === recipeId ? { ...r, items: [...r.items, { ...item, id: uid() }] } : r) });
+  const removeItemFromRecipe = (recipeId, itemId) => persist({ ...data, recipes: data.recipes.map(r => r.id === recipeId ? { ...r, items: r.items.filter(i => i.id !== itemId) } : r) });
+
+  // derived
+  const tripData = activeTrip ? data.trips.find(t => t.id === activeTrip) : null;
+  const dupeIds = tripData ? findDupes(tripData.items) : new Set();
+  const dupeNames = tripData ? [...new Set(tripData.items.filter(i => dupeIds.has(i.id)).map(i => i.name))] : [];
+  const grouped = tripData ? CATS.reduce((acc, cat) => {
+    const items = tripData.items.filter(i => i.category === cat);
+    if (items.length) acc[cat] = items;
+    return acc;
+  }, {}) : {};
+  const checkedCount = tripData ? Object.values(tripData.checked).filter(Boolean).length : 0;
+  const totalCount = tripData?.items.length || 0;
+  const tripsWithCost = data.trips.filter(t => t.cost != null);
+  const totalSpend = tripsWithCost.reduce((s, t) => s + Number(t.cost), 0);
+  const avgSpend = tripsWithCost.length ? totalSpend / tripsWithCost.length : 0;
+
+  // styles
+  const S = {
+    app: { fontFamily: "'DM Sans', sans-serif", background: "#f8f6f1", minHeight: "100dvh", maxWidth: 430, margin: "0 auto", paddingBottom: 80 },
+    header: { background: "#1a2e1a", padding: "20px 20px 16px", position: "sticky", top: 0, zIndex: 50 },
+    nav: { display: "flex", gap: 4, padding: "10px 16px", background: "#fff", borderBottom: "1px solid #e5e7eb", position: "sticky", top: 72, zIndex: 40, overflowX: "auto" },
+    navBtn: (a) => ({ flex: "0 0 auto", padding: "7px 14px", borderRadius: 20, border: "none", cursor: "pointer", fontWeight: 600, fontSize: 13, background: a ? "#1a2e1a" : "transparent", color: a ? "#fff" : "#6b7280", transition: "all 0.15s" }),
+    content: { padding: "16px 16px 0" },
+    card: { background: "#fff", borderRadius: 14, border: "1px solid #e5e7eb", overflow: "hidden", marginBottom: 12 },
+    btn: (v = "primary") => ({
+      display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
+      padding: "10px 18px", borderRadius: 10, border: "none", cursor: "pointer", fontWeight: 700, fontSize: 14, transition: "all 0.15s",
+      ...(v === "primary" ? { background: "#1a2e1a", color: "#fff" }
+        : v === "ghost" ? { background: "transparent", color: "#6b7280", border: "1px solid #e5e7eb" }
+        : v === "danger" ? { background: "#fee2e2", color: "#dc2626" }
+        : v === "green" ? { background: "#dcfce7", color: "#16a34a" }
+        : v === "blue" ? { background: "#eff6ff", color: "#2563eb" }
+        : { background: "#f3f4f6", color: "#374151" }),
+    }),
+    input: { width: "100%", padding: "10px 14px", borderRadius: 10, border: "1.5px solid #e5e7eb", fontSize: 14, background: "#f9fafb", outline: "none", boxSizing: "border-box", fontFamily: "inherit" },
+    label: { fontSize: 12, fontWeight: 700, color: "#374151", marginBottom: 4, display: "block", letterSpacing: "0.05em" },
+    overlay: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 100, display: "flex", alignItems: "flex-end" },
+    sheet: { background: "#fff", width: "100%", maxWidth: 430, margin: "0 auto", borderRadius: "20px 20px 0 0", padding: "24px 20px 40px", maxHeight: "90dvh", overflowY: "auto" },
+    handle: { width: 40, height: 4, background: "#e5e7eb", borderRadius: 2, margin: "0 auto 20px" },
+    sectionTitle: { fontSize: 11, fontWeight: 800, letterSpacing: "0.1em", color: "#9ca3af", textTransform: "uppercase", marginBottom: 8, marginTop: 4 },
+  };
+
+  const closeModal = () => { setModal(null); setForm({}); };
+
+  const Sheet = ({ children, onClose }) => (
+    <div style={S.overlay} onClick={onClose || closeModal}>
+      <div style={S.sheet} onClick={e => e.stopPropagation()}>
+        <div style={S.handle} />
+        {children}
+      </div>
+    </div>
+  );
+
+  const ItemForm = ({ onSave }) => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div><label style={S.label}>ITEM NAME *</label><input style={S.input} placeholder="e.g. Oat milk" value={form.name || ""} onChange={e => setForm({ ...form, name: e.target.value })} autoFocus /></div>
+      <div><label style={S.label}>QUANTITY</label><input style={S.input} placeholder="e.g. 2 lbs" value={form.qty || ""} onChange={e => setForm({ ...form, qty: e.target.value })} /></div>
+      <div>
+        <label style={S.label}>CATEGORY</label>
+        <select style={S.input} value={form.category || "Other"} onChange={e => setForm({ ...form, category: e.target.value })}>
+          {CATS.map(c => <option key={c}>{c}</option>)}
+        </select>
+      </div>
+      <div><label style={S.label}>NOTE / ALTERNATIVE <span style={{ fontWeight: 400, color: "#9ca3af" }}>(optional)</span></label><input style={S.input} placeholder="e.g. Oat milk if 2% is out" value={form.note || ""} onChange={e => setForm({ ...form, note: e.target.value })} /></div>
+      <button style={{ ...S.btn(), marginTop: 4 }} onClick={() => {
+        if (!form.name?.trim()) return;
+        onSave({ name: form.name.trim(), qty: form.qty || "", category: form.category || "Other", note: form.note || "" });
+        closeModal();
+      }}>Add Item</button>
+    </div>
+  );
+
+  // Share sheet: shows text list + copy code button
+  const renderShareSheet = () => {
+    if (!shareSheet) return null;
+    const { trip } = shareSheet;
+    const code = encodeShareCode(trip);
+    const text = tripToText(trip);
+    return (
+      <Sheet onClose={() => setShareSheet(null)}>
+        <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 4 }}>Share "{trip.name}"</div>
+        <div style={{ fontSize: 13, color: "#6b7280", marginBottom: 16 }}>
+          Copy the list as text to send via message, or copy the import code so your girlfriend can paste it directly into her app.
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 20 }}>
+          <button style={{ ...S.btn(), width: "100%", justifyContent: "center" }} onClick={() => {
+            const ok = copyToClipboard(text);
+            showToast(ok ? "List copied as text! 📋" : "Select and copy the text above");
+          }}>📋 Copy as Text (send via message)</button>
+
+          <button style={{ ...S.btn("blue"), width: "100%", justifyContent: "center" }} onClick={() => {
+            const ok = copyToClipboard(code);
+            showToast(ok ? "Import code copied! Send it to her 📤" : "Select and copy the code below");
+          }}>📤 Copy Import Code (for her app)</button>
+        </div>
+
+        <div style={{ marginBottom: 8 }}>
+          <div style={S.sectionTitle}>IMPORT CODE — paste this into her app</div>
+          <textarea
+            readOnly
+            value={code}
+            style={{ ...S.input, fontSize: 10, minHeight: 70, resize: "none", wordBreak: "break-all", lineHeight: 1.4, cursor: "text" }}
+            onFocus={e => e.target.select()}
+          />
+        </div>
+
+        <div>
+          <div style={S.sectionTitle}>TEXT PREVIEW</div>
+          <pre style={{ fontSize: 12, color: "#374151", background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: 10, padding: "10px 14px", overflowX: "auto", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.6, margin: 0 }}>{text}</pre>
+        </div>
+      </Sheet>
+    );
+  };
+
+  // Import sheet: preview a decoded trip before importing
+  const renderImportSheet = () => {
+    if (!importSheet) return null;
+    const trip = importSheet;
+    return (
+      <Sheet onClose={() => setImportSheet(null)}>
+        <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 4 }}>Import List</div>
+        <div style={{ ...S.card, padding: "14px 16px", marginBottom: 12 }}>
+          <div style={{ fontWeight: 700, fontSize: 16 }}>{trip.name}</div>
+          <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>{fmt(trip.date)} · {trip.items?.length || 0} items</div>
+          {trip.notes && <div style={{ marginTop: 8, background: "#f0fdf4", border: "1px solid #86efac", borderRadius: 8, padding: "8px 12px", fontSize: 13, color: "#166534" }}>💬 {trip.notes}</div>}
+        </div>
+        <div style={{ maxHeight: 220, overflowY: "auto", marginBottom: 16 }}>
+          {(trip.items || []).map(item => (
+            <div key={item.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 12px", borderBottom: "1px solid #f3f4f6" }}>
+              <div>
+                <span style={{ fontWeight: 600, fontSize: 13 }}>{item.name}</span>
+                {item.qty && <span style={{ fontSize: 12, color: "#6b7280", marginLeft: 8 }}>{item.qty}</span>}
+                {item.note && <div style={{ fontSize: 11, color: "#6b7280", fontStyle: "italic" }}>📝 {item.note}</div>}
+              </div>
+              <CategoryBadge cat={item.category} />
+            </div>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 10 }}>
+          <button style={{ ...S.btn(), flex: 1 }} onClick={() => importTrip(trip)}>Import to My Trips →</button>
+          <button style={{ ...S.btn("ghost") }} onClick={() => setImportSheet(null)}>Cancel</button>
+        </div>
+      </Sheet>
+    );
+  };
+
+  const renderModal = () => {
+    if (shareSheet) return renderShareSheet();
+    if (importSheet) return renderImportSheet();
+    if (!modal) return null;
+
+    if (modal === "newTrip") return (
+      <Sheet>
+        <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 20 }}>New Shopping Trip</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div><label style={S.label}>TRIP NAME</label><input style={S.input} placeholder="Weekly groceries" value={form.name || ""} onChange={e => setForm({ ...form, name: e.target.value })} autoFocus /></div>
+          <div><label style={S.label}>DATE</label><input style={S.input} type="date" value={form.date || today()} onChange={e => setForm({ ...form, date: e.target.value })} /></div>
+          <div><label style={S.label}>NOTES <span style={{ fontWeight: 400, color: "#9ca3af" }}>(optional)</span></label><input style={S.input} placeholder="e.g. Check farmer's market first" value={form.notes || ""} onChange={e => setForm({ ...form, notes: e.target.value })} /></div>
+          <button style={S.btn()} onClick={() => { createTrip(form.name?.trim() || "Shopping Trip", form.date || today(), form.notes || ""); closeModal(); }}>Start Trip →</button>
+        </div>
+      </Sheet>
+    );
+
+    if (modal === "importCode") return (
+      <Sheet>
+        <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 8 }}>Import a Shared List</div>
+        <div style={{ fontSize: 13, color: "#6b7280", marginBottom: 16 }}>Paste the import code you received and tap Preview to review before importing.</div>
+        <textarea
+          style={{ ...S.input, minHeight: 90, resize: "none", fontSize: 12, wordBreak: "break-all", lineHeight: 1.4 }}
+          placeholder="Paste import code here…"
+          value={importCode}
+          onChange={e => setImportCode(e.target.value)}
+          autoFocus
+        />
+        <button style={{ ...S.btn(), marginTop: 14, width: "100%", justifyContent: "center" }} onClick={() => {
+          const trip = decodeShareCode(importCode);
+          if (!trip) { showToast("Invalid code — check and try again"); return; }
+          setImportSheet(trip);
+          setImportCode("");
+          closeModal();
+        }}>Preview List</button>
+      </Sheet>
+    );
+
+    if (modal === "tripNotes") return (
+      <Sheet>
+        <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 8 }}>Trip Notes</div>
+        <div style={{ fontSize: 13, color: "#6b7280", marginBottom: 14 }}>Visible when you share this list.</div>
+        <textarea style={{ ...S.input, minHeight: 110, resize: "vertical", lineHeight: 1.5 }}
+          placeholder="e.g. Buy organic where possible. Check expiry on dairy."
+          value={form.notes ?? (tripData?.notes || "")} onChange={e => setForm({ ...form, notes: e.target.value })} autoFocus />
+        <button style={{ ...S.btn(), marginTop: 14, width: "100%", justifyContent: "center" }} onClick={() => {
+          setTripField(activeTrip, "notes", form.notes ?? tripData?.notes ?? "");
+          showToast("Notes saved ✓");
+          closeModal();
+        }}>Save Notes</button>
+      </Sheet>
+    );
+
+    if (modal === "addBaseline") {
+      const dupes = data.baseline.filter(b => tripData?.items.some(i => i.name.toLowerCase() === b.name.toLowerCase())).map(b => b.name);
+      return (
+        <Sheet>
+          <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 8 }}>Add Baseline Items</div>
+          <div style={{ fontSize: 13, color: "#6b7280", marginBottom: 12 }}>Add all {data.baseline.length} staple items to this trip.</div>
+          <DupeWarning names={dupes} />
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 280, overflowY: "auto", marginBottom: 16 }}>
+            {data.baseline.map(i => (
+              <div key={i.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", background: "#f9fafb", borderRadius: 8 }}>
+                <span style={{ fontWeight: 600, fontSize: 13 }}>{i.name}</span>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  {i.qty && <span style={{ fontSize: 12, color: "#6b7280" }}>{i.qty}</span>}
+                  <CategoryBadge cat={i.category} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <button style={S.btn()} onClick={() => { addBaselineToTrip(activeTrip); closeModal(); }}>Add All {data.baseline.length} Items</button>
+        </Sheet>
+      );
+    }
+
+    if (modal === "addRecipe") return (
+      <Sheet>
+        <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 16 }}>Add Recipe</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {data.recipes.length === 0 && <div style={{ fontSize: 13, color: "#9ca3af", textAlign: "center", padding: "20px 0" }}>No recipes yet. Create one in the Recipes tab.</div>}
+          {data.recipes.map(r => {
+            const dupes = r.items.filter(ri => tripData?.items.some(i => i.name.toLowerCase() === ri.name.toLowerCase())).map(i => i.name);
+            return (
+              <div key={r.id} style={S.card}>
+                <div style={{ padding: "12px 14px", display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>{r.name}</div>
+                    <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>{r.items.length} ingredients</div>
+                    {dupes.length > 0 && <div style={{ fontSize: 11, color: "#d97706", marginTop: 4 }}>⚠ Overlaps: {dupes.join(", ")}</div>}
+                  </div>
+                  <button style={{ ...S.btn("green"), padding: "6px 14px", fontSize: 13 }} onClick={() => { addRecipeToTrip(activeTrip, r.id); closeModal(); }}>+ Add</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Sheet>
+    );
+
+    if (modal === "addItem") return <Sheet><div style={{ fontWeight: 800, fontSize: 18, marginBottom: 20 }}>Add Item</div><ItemForm onSave={item => addItemToTrip(activeTrip, item)} /></Sheet>;
+    if (modal === "baselineItem") return <Sheet><div style={{ fontWeight: 800, fontSize: 18, marginBottom: 20 }}>Add to Baseline</div><ItemForm onSave={item => addBaselineItem(item)} /></Sheet>;
+
+    if (modal === "newRecipe") return (
+      <Sheet>
+        <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 20 }}>New Recipe</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div><label style={S.label}>RECIPE NAME *</label><input style={S.input} placeholder="e.g. Chicken Tikka Masala" value={form.name || ""} onChange={e => setForm({ ...form, name: e.target.value })} autoFocus /></div>
+          <button style={S.btn()} onClick={() => { if (!form.name?.trim()) return; createRecipe(form.name.trim()); closeModal(); }}>Create Recipe</button>
+        </div>
+      </Sheet>
+    );
+
+    if (modal === "editCost") return (
+      <Sheet>
+        <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 20 }}>Log Trip Cost</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div><label style={S.label}>TOTAL SPENT ($)</label><input style={S.input} type="number" placeholder="0.00" step="0.01" min="0" value={form.cost ?? (tripData?.cost ?? "")} onChange={e => setForm({ ...form, cost: e.target.value })} autoFocus /></div>
+          <button style={S.btn()} onClick={() => { setTripField(activeTrip, "cost", parseFloat(form.cost) || 0); showToast("Cost saved ✓"); closeModal(); }}>Save</button>
+        </div>
+      </Sheet>
+    );
+
+    if (modal?.startsWith("recipeItem:")) {
+      const recipeId = modal.split(":")[1];
+      return <Sheet><div style={{ fontWeight: 800, fontSize: 18, marginBottom: 20 }}>Add Ingredient</div><ItemForm onSave={item => addItemToRecipe(recipeId, item)} /></Sheet>;
+    }
+
+    return null;
+  };
+
+  // trip detail
+  const renderTripDetail = () => {
+    if (!tripData) return null;
+    return (
+      <div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+          <button onClick={() => { setActiveTrip(null); setEditingTripName(false); }} style={{ ...S.btn("ghost"), padding: "8px 12px" }}>← Back</button>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            {editingTripName ? (
+              <input autoFocus value={tripNameDraft} onChange={e => setTripNameDraft(e.target.value)}
+                onBlur={() => { if (tripNameDraft.trim()) setTripField(activeTrip, "name", tripNameDraft.trim()); setEditingTripName(false); }}
+                onKeyDown={e => { if (e.key === "Enter") e.target.blur(); if (e.key === "Escape") setEditingTripName(false); }}
+                style={{ fontWeight: 800, fontSize: 17, color: "#1f2937", border: "none", borderBottom: "2px solid #1a2e1a", outline: "none", background: "transparent", width: "100%", fontFamily: "inherit", padding: "2px 0" }} />
+            ) : (
+              <div onClick={() => { setTripNameDraft(tripData.name); setEditingTripName(true); }}
+                style={{ fontWeight: 800, fontSize: 17, color: "#1f2937", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: "text", display: "flex", alignItems: "center", gap: 6 }}>
+                {tripData.name} <span style={{ fontSize: 12, color: "#9ca3af", fontWeight: 400 }}>✏️</span>
+              </div>
+            )}
+            <div style={{ fontSize: 12, color: "#6b7280" }}>{fmt(tripData.date)}</div>
+          </div>
+          <button style={{ ...S.btn("ghost"), padding: "8px 12px", fontSize: 13 }} onClick={() => setModal("editCost")}>
+            {tripData.cost != null ? currency(tripData.cost) : "+ Cost"}
+          </button>
+        </div>
+
+        {/* Notes */}
+        <div style={{ ...S.card, padding: "12px 14px", marginBottom: 12, cursor: "pointer" }} onClick={() => setModal("tripNotes")}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#9ca3af", letterSpacing: "0.08em", marginBottom: 4 }}>NOTES</div>
+              {tripData.notes ? <div style={{ fontSize: 13, color: "#374151", lineHeight: 1.5 }}>{tripData.notes}</div> : <div style={{ fontSize: 13, color: "#9ca3af" }}>Add notes or sharing instructions…</div>}
+            </div>
+            <span style={{ color: "#9ca3af", fontSize: 15, marginLeft: 8, flexShrink: 0 }}>✏️</span>
+          </div>
+        </div>
+
+        {/* Progress */}
+        {totalCount > 0 && (
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#6b7280", marginBottom: 6 }}>
+              <span>{checkedCount} of {totalCount} items</span>
+              <span>{Math.round((checkedCount / totalCount) * 100)}% done</span>
+            </div>
+            <div style={{ height: 6, background: "#e5e7eb", borderRadius: 99, overflow: "hidden" }}>
+              <div style={{ height: "100%", width: `${(checkedCount / totalCount) * 100}%`, background: "#16a34a", borderRadius: 99, transition: "width 0.3s" }} />
+            </div>
+          </div>
+        )}
+
+        {/* Actions */}
+        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+          <button style={{ ...S.btn("ghost"), fontSize: 13, padding: "8px 14px" }} onClick={() => setModal("addBaseline")}>📋 Baseline</button>
+          <button style={{ ...S.btn("ghost"), fontSize: 13, padding: "8px 14px" }} onClick={() => setModal("addRecipe")}>👨‍🍳 Recipe</button>
+          <button style={{ ...S.btn(), fontSize: 13, padding: "8px 14px" }} onClick={() => setModal("addItem")}>+ Item</button>
+          <button style={{ ...S.btn("blue"), fontSize: 13, padding: "8px 14px" }} onClick={() => setShareSheet({ trip: tripData })}>📤 Share</button>
+        </div>
+
+        <DupeWarning names={dupeNames} />
+
+        {totalCount === 0 ? (
+          <div style={{ textAlign: "center", padding: "48px 20px", color: "#9ca3af" }}>
+            <div style={{ fontSize: 40, marginBottom: 12 }}>🛒</div>
+            <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>Your list is empty</div>
+            <div style={{ fontSize: 13 }}>Add baseline items, a recipe, or individual items above</div>
+          </div>
+        ) : (
+          Object.entries(grouped).map(([cat, items]) => (
+            <div key={cat} style={{ marginBottom: 16 }}>
+              <div style={S.sectionTitle}>{cat} · {items.length}</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {items.map(item => (
+                  <div key={item.id} style={{ position: "relative" }}>
+                    <CheckItem item={item} checked={!!tripData.checked[item.id]} onToggle={id => toggleCheck(activeTrip, id)} isDupe={dupeIds.has(item.id)} />
+                    <button onClick={() => removeItemFromTrip(activeTrip, item.id)} style={{ position: "absolute", right: item.note ? 56 : 8, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: "#d1d5db", fontSize: 18, padding: 4, lineHeight: 1 }}>×</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    );
+  };
+
+  // trips list
+  const renderTrips = () => (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+        <div style={{ fontWeight: 800, fontSize: 18, color: "#1f2937" }}>Shopping Trips</div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button style={{ ...S.btn("ghost"), fontSize: 13, padding: "8px 14px" }} onClick={() => setModal("importCode")}>📥 Import</button>
+          <button style={S.btn()} onClick={() => setModal("newTrip")}>+ New Trip</button>
+        </div>
+      </div>
+
+      {data.trips.length === 0 ? (
+        <div style={{ textAlign: "center", padding: "60px 20px", color: "#9ca3af" }}>
+          <div style={{ fontSize: 48, marginBottom: 12 }}>🛍️</div>
+          <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>No trips yet</div>
+          <div style={{ fontSize: 13 }}>Start your first shopping trip</div>
+        </div>
+      ) : (
+        data.trips.map(trip => {
+          const done = Object.values(trip.checked || {}).filter(Boolean).length;
+          const total = trip.items?.length || 0;
+          const pct = total ? Math.round((done / total) * 100) : 0;
+          return (
+            <div key={trip.id} style={S.card}>
+              <div style={{ padding: "14px 16px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <div style={{ flex: 1, cursor: "pointer", minWidth: 0 }} onClick={() => setActiveTrip(trip.id)}>
+                    <div style={{ fontWeight: 700, fontSize: 16, color: "#1f2937" }}>{trip.name}</div>
+                    <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>{fmt(trip.date)}</div>
+                    {trip.notes && <div style={{ fontSize: 12, color: "#6b7280", marginTop: 4, fontStyle: "italic" }}>"{trip.notes.slice(0, 55)}{trip.notes.length > 55 ? "…" : ""}"</div>}
+                    {total > 0 && (
+                      <div style={{ marginTop: 8 }}>
+                        <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 4 }}>{done}/{total} items · {pct}%</div>
+                        <div style={{ height: 4, background: "#e5e7eb", borderRadius: 99, overflow: "hidden", width: 120 }}>
+                          <div style={{ height: "100%", width: `${pct}%`, background: pct === 100 ? "#16a34a" : "#1a2e1a", borderRadius: 99 }} />
+                        </div>
+                      </div>
+                    )}
+                    {trip.cost != null && <div style={{ fontSize: 13, color: "#16a34a", fontWeight: 700, marginTop: 6 }}>{currency(trip.cost)}</div>}
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 5, alignItems: "flex-end", flexShrink: 0, marginLeft: 10 }}>
+                    <button style={{ ...S.btn("ghost"), padding: "5px 10px", fontSize: 12 }} onClick={() => setActiveTrip(trip.id)}>Open →</button>
+                    <button style={{ ...S.btn("blue"), padding: "5px 10px", fontSize: 12 }} onClick={() => setShareSheet({ trip })}>Share</button>
+                    <button style={{ ...S.btn("ghost"), padding: "5px 10px", fontSize: 12 }} onClick={() => duplicateTrip(trip.id)}>Duplicate</button>
+                    {confirmDelete === trip.id ? (
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <button style={{ ...S.btn("danger"), padding: "5px 8px", fontSize: 12 }} onClick={() => deleteTrip(trip.id)}>Confirm</button>
+                        <button style={{ ...S.btn("ghost"), padding: "5px 8px", fontSize: 12 }} onClick={() => setConfirmDelete(null)}>✕</button>
+                      </div>
+                    ) : (
+                      <button style={{ ...S.btn("danger"), padding: "5px 10px", fontSize: 12 }} onClick={() => setConfirmDelete(trip.id)}>Delete</button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
+  // baseline
+  const renderBaseline = () => (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <div>
+          <div style={{ fontWeight: 800, fontSize: 18, color: "#1f2937" }}>Baseline Items</div>
+          <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>Added to any trip with one tap</div>
+        </div>
+        <button style={S.btn()} onClick={() => setModal("baselineItem")}>+ Add</button>
+      </div>
+      {CATS.map(cat => {
+        const items = data.baseline.filter(i => i.category === cat);
+        if (!items.length) return null;
+        return (
+          <div key={cat} style={{ marginBottom: 14 }}>
+            <div style={S.sectionTitle}>{cat}</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {items.map(item => (
+                <div key={item.id} style={{ ...S.card, marginBottom: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 14px" }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ fontWeight: 600, fontSize: 14 }}>{item.name}</span>
+                        {item.qty && <span style={{ fontSize: 12, color: "#6b7280" }}>{item.qty}</span>}
+                      </div>
+                      {item.note && <div style={{ fontSize: 12, color: "#6b7280", marginTop: 3, fontStyle: "italic" }}>📝 {item.note}</div>}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+                      <CategoryBadge cat={item.category} />
+                      <button onClick={() => removeBaselineItem(item.id)} style={{ background: "none", border: "none", cursor: "pointer", color: "#d1d5db", fontSize: 18, lineHeight: 1 }}>×</button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  // recipes
+  const renderRecipes = () => (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+        <div style={{ fontWeight: 800, fontSize: 18, color: "#1f2937" }}>Recipes</div>
+        <button style={S.btn()} onClick={() => setModal("newRecipe")}>+ Recipe</button>
+      </div>
+      {data.recipes.map(recipe => (
+        <div key={recipe.id} style={{ ...S.card, marginBottom: 10 }}>
+          <div style={{ padding: "14px 16px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ cursor: "pointer", flex: 1 }} onClick={() => setExpandedRecipe(expandedRecipe === recipe.id ? null : recipe.id)}>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{recipe.name}</div>
+                <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>{recipe.items.length} ingredients</div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button style={{ ...S.btn("ghost"), padding: "6px 10px", fontSize: 12 }} onClick={() => setExpandedRecipe(expandedRecipe === recipe.id ? null : recipe.id)}>
+                  {expandedRecipe === recipe.id ? "▲" : "▼"}
+                </button>
+                <button style={{ ...S.btn("danger"), padding: "6px 10px", fontSize: 12 }} onClick={() => deleteRecipe(recipe.id)}>✕</button>
+              </div>
+            </div>
+            {expandedRecipe === recipe.id && (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
+                  {recipe.items.map(item => (
+                    <div key={item.id} style={{ background: "#f9fafb", borderRadius: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px" }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <span style={{ fontWeight: 600, fontSize: 13 }}>{item.name}</span>
+                          {item.qty && <span style={{ fontSize: 12, color: "#6b7280", marginLeft: 8 }}>{item.qty}</span>}
+                          {item.note && <div style={{ fontSize: 11, color: "#6b7280", marginTop: 2, fontStyle: "italic" }}>📝 {item.note}</div>}
+                        </div>
+                        <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+                          <CategoryBadge cat={item.category} />
+                          <button onClick={() => removeItemFromRecipe(recipe.id, item.id)} style={{ background: "none", border: "none", cursor: "pointer", color: "#d1d5db", fontSize: 16, lineHeight: 1 }}>×</button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button style={{ ...S.btn("ghost"), fontSize: 13, width: "100%", justifyContent: "center" }} onClick={() => setModal(`recipeItem:${recipe.id}`)}>+ Add Ingredient</button>
+              </div>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
+  // dashboard
+  const renderDashboard = () => {
+    const last6 = [...data.trips].filter(t => t.cost != null).slice(0, 6).reverse();
+    const maxCost = last6.length ? Math.max(...last6.map(t => Number(t.cost))) : 0;
+    return (
+      <div>
+        <div style={{ fontWeight: 800, fontSize: 18, color: "#1f2937", marginBottom: 16 }}>Spend Dashboard</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 16 }}>
+          {[
+            { label: "Total Spend", value: currency(totalSpend), icon: "💰" },
+            { label: "Avg Trip", value: tripsWithCost.length ? currency(avgSpend) : "—", icon: "📊" },
+            { label: "Trips Logged", value: tripsWithCost.length, icon: "🛍️" },
+            { label: "Total Trips", value: data.trips.length, icon: "📅" },
+          ].map(({ label, value, icon }) => (
+            <div key={label} style={{ ...S.card, padding: "14px 16px", marginBottom: 0 }}>
+              <div style={{ fontSize: 22, marginBottom: 6 }}>{icon}</div>
+              <div style={{ fontWeight: 800, fontSize: 22, color: "#1f2937" }}>{value}</div>
+              <div style={{ fontSize: 11, color: "#9ca3af", fontWeight: 600, marginTop: 2 }}>{label}</div>
+            </div>
+          ))}
+        </div>
+        {last6.length > 0 ? (
+          <div style={S.card}>
+            <div style={{ padding: "16px 16px 12px" }}>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 14 }}>Recent Trips</div>
+              <div style={{ display: "flex", gap: 8, alignItems: "flex-end", height: 120 }}>
+                {last6.map(trip => {
+                  const pct = maxCost ? (Number(trip.cost) / maxCost) * 100 : 0;
+                  return (
+                    <div key={trip.id} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: "#374151" }}>{currency(trip.cost)}</div>
+                      <div style={{ width: "100%", height: `${Math.max(pct, 4)}%`, background: "#1a2e1a", borderRadius: "4px 4px 0 0", minHeight: 6 }} />
+                      <div style={{ fontSize: 9, color: "#9ca3af", textAlign: "center", lineHeight: 1.2 }}>
+                        {new Date(trip.date + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ textAlign: "center", padding: "40px 20px", color: "#9ca3af" }}>
+            <div style={{ fontSize: 36, marginBottom: 10 }}>📊</div>
+            <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6 }}>No spend data yet</div>
+            <div style={{ fontSize: 13 }}>Log costs on your trips to track spending</div>
+          </div>
+        )}
+        {tripsWithCost.length > 0 && (
+          <div style={{ marginTop: 16 }}>
+            <div style={S.sectionTitle}>ALL LOGGED TRIPS</div>
+            {data.trips.filter(t => t.cost != null).map(trip => (
+              <div key={trip.id} style={{ ...S.card, padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>{trip.name}</div>
+                  <div style={{ fontSize: 12, color: "#6b7280" }}>{fmt(trip.date)}</div>
+                </div>
+                <div style={{ fontWeight: 800, fontSize: 16, color: "#16a34a" }}>{currency(trip.cost)}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+      <div style={S.app}>
+        <div style={S.header}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span style={{ fontSize: 24 }}>🛒</span>
+            <div>
+              <div style={{ fontWeight: 800, fontSize: 20, color: "#fff", letterSpacing: "-0.02em" }}>
+                {activeTrip && tab === "trips" ? tripData?.name : "Grocery"}
+              </div>
+              <div style={{ fontSize: 12, color: "#86efac" }}>
+                {activeTrip && tab === "trips" ? fmt(tripData?.date) : "Your smart shopping companion"}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style={S.nav}>
+          {[{ id: "trips", label: "🛍 Trips" }, { id: "baseline", label: "📋 Baseline" }, { id: "recipes", label: "👨‍🍳 Recipes" }, { id: "dashboard", label: "📊 Spend" }].map(t => (
+            <button key={t.id} style={S.navBtn(tab === t.id)} onClick={() => { setTab(t.id); setActiveTrip(null); }}>{t.label}</button>
+          ))}
+        </div>
+
+        <div style={S.content}>
+          {tab === "trips" && (activeTrip ? renderTripDetail() : renderTrips())}
+          {tab === "baseline" && renderBaseline()}
+          {tab === "recipes" && renderRecipes()}
+          {tab === "dashboard" && renderDashboard()}
+        </div>
+      </div>
+
+      {renderModal()}
+      {toast && <Toast msg={toast} onDone={() => setToast(null)} />}
+    </>
+  );
+}
+
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<GroceryApp />);
+  </script>
+</body>
+</html>
